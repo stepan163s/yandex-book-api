@@ -26,14 +26,15 @@ from __future__ import annotations
 
 import functools
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote, urlsplit, urlunsplit
 
+from yandex_book import _graphql_documents
 from yandex_book.utils.request import Request
 
 from yandex_book.achievement.achievement import ReadingAchievement
-from yandex_book.book.book import Audiobook, Book, Comicbook, LibraryCard
+from yandex_book.book.book import Audiobook, Book, BookEpisode, Comicbook, LibraryCard
 from yandex_book.bookshelf.bookshelf import Bookshelf
 from yandex_book.impression.impression import Impression
 from yandex_book.quote.quote import Quote
@@ -57,6 +58,41 @@ def _validate_pagination(page: int, per_page: int) -> None:
         raise InvalidOptionError('page должен быть целым числом больше нуля')
     if type(per_page) is not int or not 1 <= per_page <= 100:
         raise InvalidOptionError('per_page должен быть целым числом от 1 до 100')
+
+
+def _identifier(value: str) -> str:
+    if not isinstance(value, str) or not value.strip() or value.strip() in ('.', '..'):
+        raise InvalidOptionError('Нужен непустой идентификатор')
+    return value.strip()
+
+
+def _segment(value: str) -> str:
+    return quote(_identifier(value), safe='')
+
+
+def _page_params(page: int, per_page: int) -> Dict[str, int]:
+    _validate_pagination(page, per_page)
+    return {'page': page, 'per_page': per_page}
+
+
+def _resource(kind: str) -> str:
+    value = {'book': 'books', 'audiobook': 'audiobooks', 'comicbook': 'comicbooks'}.get(kind)
+    if value is None:
+        raise InvalidOptionError('kind должен быть book, audiobook или comicbook')
+    return value
+
+
+def _content_operation(kind: str) -> str:
+    value = {'book': 'TextBook', 'audiobook': 'AudioBook',
+             'comicbook': 'ComicBook', 'serial': 'TextSerial'}.get(kind)
+    if value is None:
+        raise InvalidOptionError('kind должен быть book, audiobook, comicbook или serial')
+    return value
+
+
+def _request_time(value: Optional[str]) -> str:
+    return value if value is not None else datetime.now(timezone.utc).isoformat()
+
 
 # GraphQL-запросы (вынесены в константы для читаемости)
 _GQL_SEARCH = """
@@ -397,10 +433,15 @@ class YandexBookClient:
         return Impression.de_list(result.get('impressions', []), self)
 
     @log
-    def get_user_quotes(self, user_id: Union[int, str]) -> List[Quote]:
-        """Цитаты пользователя."""
+    def get_user_quotes(self, user_id: Union[int, str], page: Optional[int] = None,
+                        per_page: Optional[int] = None) -> List[Quote]:
+        """Цитаты пользователя с необязательной пагинацией."""
         url = self._user_url(user_id, '/quotes')
-        result = self._request.get(url)
+        if page is None and per_page is None:
+            result = self._request.get(url)
+        else:
+            params = _page_params(1 if page is None else page, 20 if per_page is None else per_page)
+            result = self._request.get(url, params=params)
         return Quote.de_list(result.get('quotes', []), self)
 
     @log
@@ -410,7 +451,7 @@ class YandexBookClient:
         try:
             result = self._request.get(url)
         except EndpointGoneError as exc:
-            raise EndpointGoneError('Достижения чтения больше недоступны. get_reading_statistics() возвращает текущую статистику вашего аккаунта, но не заменяет годовые достижения другого пользователя.') from exc
+            raise EndpointGoneError('Старый REST недоступен. get_finished_books_for_year() возвращает книги за год, а get_achievement_sections() — награды текущего аккаунта. get_reading_statistics() также доступен для текущего аккаунта.') from exc
         return ReadingAchievement.de_list(result.get('reading_achievements', []), self)
 
     # ================================================================== #
@@ -614,7 +655,7 @@ class YandexBookClient:
         try:
             result = self._request.get(url)
         except EndpointGoneError as exc:
-            raise EndpointGoneError('Годовые достижения чтения больше недоступны. Используйте get_reading_statistics() для текущей статистики; её формат и набор показателей отличаются.') from exc
+            raise EndpointGoneError('Старый REST недоступен. Используйте get_achievement_sections(), get_reading_goal() или get_finished_books_for_year(). Для текущей статистики доступен get_reading_statistics().') from exc
         return ReadingAchievement.de_json(result.get('reading_achievement') or result.get('data'), self)
 
     @log
@@ -712,6 +753,244 @@ class YandexBookClient:
         return self._request.graphql(
             self.graphql_url, _GQL_STATISTICS, variables, 'Statistics'
         )
+
+    # Каталог, произведения и социальные связи
+
+    def _read_list(self, path, key, model=None, params=None):
+        data = self._request.get(f'{self.base_url}/{path}', params=params)
+        items = data.get(key, [])
+        return model.de_list(items, self) if model else items
+
+    def get_catalog(self) -> List[Dict[str, Any]]:
+        """Дерево тем и жанров."""
+        return self._read_list('catalog', 'topics')
+
+    def get_topic_books(self, topic_uuid: str, page: int = 1, per_page: int = 20) -> List[Book]:
+        return self._read_list(f'topics/{_segment(topic_uuid)}/books', 'books', Book,
+                               _page_params(page, per_page))
+
+    def get_topic_audiobooks(self, topic_uuid: str, page: int = 1,
+                             per_page: int = 20) -> List[Audiobook]:
+        return self._read_list(f'topics/{_segment(topic_uuid)}/audiobooks', 'audiobooks', Audiobook,
+                               _page_params(page, per_page))
+
+    def get_book_episodes(self, book_uuid: str, page: int = 1, per_page: int = 20) -> List[BookEpisode]:
+        """Эпизоды книжного сериала с позицией каждого эпизода."""
+        return self._read_list(f'books/{_segment(book_uuid)}/episodes', 'episodes', BookEpisode,
+                               _page_params(page, per_page))
+
+    def get_series(self, series_uuid: str) -> Optional[Dict[str, Any]]:
+        """Карточка серии, включая персональные поля, если их вернул API."""
+        data = self._request.get(f'{self.base_url}/series/{_segment(series_uuid)}')
+        return data.get('series')
+
+    def get_series_parts(self, series_uuid: str, page: int = 1, per_page: int = 20, *,
+                         from_position: Optional[int] = None,
+                         order: Optional[str] = None) -> List[Dict[str, Any]]:
+        params = _page_params(page, per_page)
+        if from_position is not None:
+            params['from'] = from_position
+        if order is not None:
+            params['order'] = order
+        return self._read_list(f'series/{_segment(series_uuid)}/parts', 'parts', params=params)
+
+    def get_book_quotes(self, book_uuid: str, page: int = 1, per_page: int = 20, *,
+                        user_login: Optional[str] = None,
+                        top: Optional[bool] = None) -> List[Quote]:
+        params = _page_params(page, per_page)
+        if user_login is not None:
+            params['user_login'] = user_login
+        if top is not None:
+            params['top'] = 'true' if top else 'false'
+        return self._read_list(f'books/{_segment(book_uuid)}/quotes', 'quotes', Quote, params)
+
+    def get_quote(self, quote_uuid: str) -> Optional[Quote]:
+        data = self._request.get(f'{self.base_url}/quotes/{_segment(quote_uuid)}')
+        return Quote.de_json(data.get('quote'), self)
+
+    def get_user_grouped_quotes(self, user_id: Union[int, str], page: int = 1,
+                                per_page: int = 20) -> List[Dict[str, Any]]:
+        url = self._user_url(user_id, '/quotes/grouped')
+        data = self._request.get(url, params=_page_params(page, per_page))
+        return data.get('quotes', [])
+
+    def get_person_series(self, person_uuid: str, role: str = 'author', page: int = 1,
+                          per_page: int = 20) -> List[Dict[str, Any]]:
+        if role not in ('author', 'translator', 'narrator', 'illustrator', 'publisher'):
+            raise InvalidOptionError('Неизвестная роль участника книги')
+        return self._read_list(f'authors/{_segment(person_uuid)}/series', 'series',
+                               params=dict(_page_params(page, per_page), role=role))
+
+    def get_person_grouped_works(self, person_uuid: str,
+                                  per_page: int = 20) -> List[Dict[str, Any]]:
+        params = _page_params(1, per_page)
+        return self._read_list(f'authors/{_segment(person_uuid)}/grouped_works', 'grouped_works',
+                               params={'per_page': params['per_page']})
+
+    def get_bookshelf_posts(self, bookshelf_uuid: str, page: int = 1,
+                            per_page: int = 20) -> List[Dict[str, Any]]:
+        return self._read_list(f'bookshelves/{_segment(bookshelf_uuid)}/posts', 'posts',
+                               params=_page_params(page, per_page))
+
+    def get_content_bookshelves(self, content_uuid: str, kind: str = 'book',
+                                page: int = 1, per_page: int = 20) -> List[Bookshelf]:
+        path = _resource(kind)
+        return self._read_list(f'{path}/{_segment(content_uuid)}/bookshelves', 'bookshelves',
+                               Bookshelf, _page_params(page, per_page))
+
+    def get_content_audience(self, content_uuid: str, kind: str = 'book',
+                             page: int = 1, per_page: int = 20) -> List[User]:
+        path = _resource(kind)
+        suffix = 'listeners' if kind == 'audiobook' else 'readers'
+        return self._read_list(f'{path}/{_segment(content_uuid)}/{suffix}', 'users', User,
+                               _page_params(page, per_page))
+
+    def get_user_followers(self, user_id: Union[int, str], page: int = 1,
+                           per_page: int = 20) -> List[User]:
+        url = self._user_url(user_id, '/followers')
+        data = self._request.get(url, params=_page_params(page, per_page))
+        return User.de_list(data.get('users', []), self)
+
+    def get_series_followers(self, series_uuid: str, page: int = 1,
+                             per_page: int = 20) -> List[User]:
+        return self._read_list(f'series/{_segment(series_uuid)}/followers', 'users', User,
+                               _page_params(page, per_page))
+
+    def get_user_counters(self, user_id: Union[int, str]) -> Dict[str, Any]:
+        url = self._user_url(user_id, '/counters')
+        data = self._request.get(url)
+        return data.get('counters', {})
+
+    def get_my_notifications(self, page: int = 1, per_page: int = 20) -> List[Dict[str, Any]]:
+        return self._read_list('profile/notifications', 'notifications',
+                               params=_page_params(page, per_page))
+
+    def get_content_emotion_ratings(self, content_uuid: str,
+                                    kind: str = 'book') -> List[Dict[str, Any]]:
+        path = _resource(kind)
+        return self._read_list(f'{path}/{_segment(content_uuid)}/emotion_ratings', 'emotion_ratings')
+
+    def get_comic_related_books(self, comic_uuid: str, page: int = 1,
+                                per_page: int = 20) -> List[Book]:
+        return self._read_list(f'comicbooks/{_segment(comic_uuid)}/related_books', 'books', Book,
+                               _page_params(page, per_page))
+
+    def get_book_topic_navigation(self, book_uuid: str) -> Dict[str, Any]:
+        data = self._request.get(f'{self.base_url}/books/{_segment(book_uuid)}/topics/navigation')
+        return data.get('navigation', {})
+
+    # Дополнительные GraphQL-операции
+
+    def _graphql_read(self, operation, variables):
+        document = getattr(_graphql_documents, operation)
+        return self._request.graphql(self.graphql_url, document, variables, operation)
+
+    def get_achievement_sections(self, cursor: str = '', per_page: int = 20, *,
+                                 request_time: Optional[str] = None) -> Dict[str, Any]:
+        _validate_pagination(1, per_page)
+        return self._graphql_read('AchievementSections', {
+            'requestTime': _request_time(request_time), 'cursor': cursor,
+            'challengeStep': per_page, 'receivedStep': per_page, 'notReceivedStep': per_page,
+            'includeChallenge': True, 'includeReceived': True, 'includeNotReceived': True,
+        })
+
+    def get_reading_goal(self, year: int, per_page: int = 20, *,
+                         login: Optional[str] = None,
+                         request_time: Optional[str] = None) -> Dict[str, Any]:
+        _validate_pagination(1, per_page)
+        return self._graphql_read('Goal', {
+            'login': login, 'year': year, 'step': per_page,
+            'currentTime': _request_time(request_time),
+        })
+
+    def get_finished_books_for_year(self, year: int, cursor: str = '', per_page: int = 20, *,
+                                    login: Optional[str] = None) -> Dict[str, Any]:
+        _validate_pagination(1, per_page)
+        return self._graphql_read('FinishedBooksForYear', {
+            'login': login, 'year': year, 'cursor': cursor, 'step': per_page,
+        })
+
+    def get_reading_calendar(self, start: str, end: str, *,
+                             request_time: Optional[str] = None) -> Dict[str, Any]:
+        """Статистика по датам YYYY-MM-DD с разбивкой по типам контента."""
+        try:
+            if date.fromisoformat(start) > date.fromisoformat(end):
+                raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise InvalidOptionError('Нужен диапазон дат YYYY-MM-DD по возрастанию') from exc
+        return self._graphql_read('CalendarDays', {
+            'requestTime': _request_time(request_time), 'from': start, 'to': end,
+        })
+
+    def get_person_details(self, person_uuid: str, cursor: str = '',
+                           per_page: int = 20) -> Dict[str, Any]:
+        _validate_pagination(1, per_page)
+        return self._graphql_read('PersonV2', {
+            'uuid': _identifier(person_uuid), 'cursor': cursor, 'step': per_page,
+            'includePerson': True, 'includeAuthorRelations': True,
+            'includeIllustratorRelations': True, 'includeNarratorRelations': True,
+            'includeTranslatorRelations': True, 'includeBookRelations': True,
+            'includeAudiobookRelations': True, 'includeComicbookRelations': True,
+        })
+
+    def get_publisher(self, publisher_uuid: str, cursor: str = '',
+                      per_page: int = 20) -> Dict[str, Any]:
+        _validate_pagination(1, per_page)
+        return self._graphql_read('Publisher', {
+            'uuid': _identifier(publisher_uuid), 'cursor': cursor, 'step': per_page,
+            'includePublisher': True, 'includeBookRelations': True,
+            'includeAudiobookRelations': True, 'includeComicbookRelations': True,
+        })
+
+    def get_book_relations(self, book_uuid: str, cursor: str = '',
+                           per_page: int = 20, *, series_from_start: bool = True) -> Dict[str, Any]:
+        """Рекомендации, варианты и связи с серией для текстовой книги."""
+        _validate_pagination(1, per_page)
+        return self._graphql_read('BookRelations', {
+            'uuid': _identifier(book_uuid), 'cursor': cursor, 'step': per_page,
+            'seriesFromStart': series_from_start,
+            'includeTextBook': True, 'includeTextSerial': False,
+            'includeAudiobook': False, 'includeComicbook': False,
+            'includeInSeries': True, 'includeRecommendations': True, 'includeVariants': True,
+        })
+
+    def get_content_availability(self, content_uuid: str, kind: str = 'book') -> Dict[str, Any]:
+        """Доступность издания и условия подписки в ответе его карточки."""
+        operation = _content_operation(kind)
+        return self._graphql_read(operation, {'uuid': _identifier(content_uuid)})
+
+    def get_root_showcases(self) -> Dict[str, Any]:
+        return self._graphql_read('RootShowcases', {
+            'rootShowcaseParamsInput': {'notificationFilters': []},
+        })
+
+    def get_showcase(self, showcase_uuid: str, cursor: str = '', *,
+                     section_cursor: str = '') -> Dict[str, Any]:
+        return self._graphql_read('Showcase', {
+            'showcaseParamsInput': {'uuid': _identifier(showcase_uuid), 'contentFilter': [],
+                                    'notificationFilters': []},
+            'showcaseItemsCursor': cursor, 'sectionItemsCursor': section_cursor,
+            'includePurchaseOffer': False,
+        })
+
+    def get_showcase_section(self, section_uuid: str, cursor: str = '') -> Dict[str, Any]:
+        return self._graphql_read('Section', {
+            'sectionParamsInput': {'uuid': _identifier(section_uuid), 'contentFilter': []},
+            'sectionItemsCursor': cursor, 'includePurchaseOffer': False,
+        })
+
+    def get_serial_completion_showcase(self, serial_uuid: str) -> Dict[str, Any]:
+        """Подборка и показатели, которые API возвращает для экрана завершения сериала."""
+        return self._graphql_read('EndOfBook', {
+            'input': {'uuid': _identifier(serial_uuid), 'type': 'TEXTSERIAL'},
+            'includePurchaseOffer': False,
+        })
+
+    def get_progress_changes(self, from_timestamp: str, cursor: str = '') -> Dict[str, Any]:
+        """Изменения прогресса после отметки ISO 8601."""
+        return self._graphql_read('GetContentsFromTimestamp', {
+            'query': {'fromTs': from_timestamp, 'cursor': cursor},
+        })
 
     # ================================================================== #
     # УТИЛИТЫ                                                             #

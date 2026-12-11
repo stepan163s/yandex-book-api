@@ -173,7 +173,7 @@ API, включая проверку каждого HTTP-перенаправл�
 | `get_user_bookshelves(user_id: Union[int, str])` | `List[Bookshelf]` |
 | `get_user_followings(user_id: Union[int, str])` | `List[User]` |
 | `get_user_impressions(user_id: Union[int, str])` | `List[Impression]` |
-| `get_user_quotes(user_id: Union[int, str])` | `List[Quote]` |
+| `get_user_quotes(user_id, page=None, per_page=None)` | `List[Quote]` |
 | `get_user_reading_achievements(user_id: Union[int, str])` | Устарел: `EndpointGoneError` при HTTP 410 |
 | `get_person_books(person_id: str, role: str = 'author', page: int = 1, per_page: int = 20)` | `List[Book]` |
 | `get_book(book_id: str)` | `Optional[Book]` |
@@ -256,6 +256,16 @@ GraphQL-методы `search`, `search_books`, `get_subscriptions` и
 не задан полностью, разные экземпляры сохраняют свою идентичность и не сливаются
 при добавлении в `set`. Некорректные элементы списков пропускаются отдельно.
 
+У `LibraryCard` текущий API возвращает `progress`, `started_at`, `accessed_at`,
+`finished_at`, `cfi` и другие поля чтения. `reading_progress` сохранён как
+совместимое имя для `progress`. Старые `added_at` и `updated_at` сохраняются в
+модели, но не выводятся из других дат: сервер их сейчас не возвращает.
+
+У `Impression` доступны `creator` (объект `User`) и `emotions` (список словарей
+с `label`, `name` и оформлением). Для совместимости `user` указывает на `creator`,
+если отдельное поле `user` не пришло; `emotion` содержит метку первой эмоции.
+Полный список эмоций берите из `emotions`.
+
 ## Ошибки
 
 ```python
@@ -286,28 +296,98 @@ with YandexBookClient("y0_...") as client:
 DEBUG-логи клиента содержат названия вызываемых методов; полные результаты,
 включая приватные данные профиля, в журнал не записываются.
 
-## Недоступные достижения чтения
+## Достижения, цели и статистика
 
-Старые REST-методы `get_reading_achievements(year)` и
-`get_user_reading_achievements(user_id)` больше не поддерживаются сервисом: API
-возвращает HTTP 410, библиотека вызывает `EndpointGoneError` с пояснением.
-Модели `ReadingAchievement` и `ReadingChallenge` сохранены для обработки старых данных.
+Новые операции используют GraphQL. Они возвращают нормализованный словарь
+с `data` и, при ошибке, `errors`. HTTP 200 не гарантирует, что операция выполнена.
+Асинхронный клиент поддерживает те же методы с `await`.
 
-Текущую статистику своего аккаунта можно получить через GraphQL:
+| Метод | Данные |
+|---|---|
+| `get_achievement_sections(cursor='', per_page=20, *, request_time=None)` | Награды и задания в `data.user.loyalty.achievements` |
+| `get_reading_goal(year, per_page=20, *, login=None, request_time=None)` | Цель и доступные годы в `data.user.loyalty.goals`, сведения о книгах в `data.user.library` |
+| `get_finished_books_for_year(year, cursor='', per_page=20, *, login=None)` | Страница завершённых книг в `data.user.library.books`, включая `page`, `total` и `cursor` |
+| `get_reading_calendar(start, end, *, request_time=None)` | `data.user.loyalty.statistics.calendar_days`, время по дням и типам контента |
+| `get_progress_changes(from_timestamp, cursor='')` | `data.contents_from_timestamp`, включая `page`, `cursor`, `last_sync_server_timestamp` |
+
+`login=None` запрашивает данные текущего аккаунта. Для календаря используйте даты
+`YYYY-MM-DD`, для отметок времени — ISO 8601. Пустой курсор означает первую
+страницу. Для следующей страницы передавайте курсор из ответа.
 
 ```python
 with YandexBookClient(os.environ["YANDEX_BOOK_TOKEN"]) as client:
-    result = client.get_reading_statistics()
+    result = client.get_finished_books_for_year(2025, per_page=10)
     if result.get("errors"):
-        print("Статистика недоступна")
+        print(result["errors"])
     else:
-        statistics = result["data"]["user"]["loyalty"]["statistics"]
-        print(statistics)
+        books = result["data"]["user"]["library"]["books"]
+        print(books["total"], books["page"])
 ```
 
-Этот ответ содержит `days_per_month`, `streak`, `streak_record`, `today_time`.
-Он имеет другой формат и не заменяет годовые достижения или статистику
-произвольного другого пользователя.
+Прежние `get_reading_achievements()` и `get_user_reading_achievements()`
+сохранены. Их REST-эндпоинты отвечают HTTP 410, клиент поднимает
+`EndpointGoneError`. Новые операции имеют собственные структуры ответов.
+
+## Каталог, серии и карточки
+
+| Метод | Результат |
+|---|---|
+| `get_catalog()` | Дерево тем со вложенными темами |
+| `get_topic_books(topic_uuid, page=1, per_page=20)` | Список `Book` |
+| `get_topic_audiobooks(topic_uuid, page=1, per_page=20)` | Список `Audiobook` |
+| `get_book_topic_navigation(book_uuid)` | Словарь навигации по темам произведения |
+| `get_book_episodes(book_uuid, page=1, per_page=20)` | Список `BookEpisode`, включая `position` |
+| `get_series(series_uuid)` | Словарь карточки серии или `None` |
+| `get_series_parts(series_uuid, page=1, per_page=20, *, from_position=None, order=None)` | Части в виде словарей с позицией, типом и вложенным произведением |
+| `get_person_series(person_uuid, role='author', page=1, per_page=20)` | Серии участника по роли |
+| `get_person_grouped_works(person_uuid, per_page=20)` | Группы произведений по ролям и типам со счётчиками |
+| `get_person_details(person_uuid, cursor='', per_page=20)` | GraphQL `data.person`, включая биографию и связи |
+| `get_publisher(publisher_uuid, cursor='', per_page=20)` | GraphQL `data.publisher` с описанием и произведениями |
+| `get_book_relations(book_uuid, cursor='', per_page=20, *, series_from_start=True)` | GraphQL `data.text_book.book.relations`, включая серии, варианты и рекомендации |
+| `get_comic_related_books(comic_uuid, page=1, per_page=20)` | Список текстовых книг, связанных с комиксом |
+| `get_content_availability(content_uuid, kind='book')` | GraphQL-карточка с `availability` и условиями доступа для конкретного издания |
+
+Для `get_content_availability` доступны `book`, `audiobook`, `comicbook` и
+`serial`. Для остальных методов с `kind` используются `book`, `audiobook` и
+`comicbook`. Составные REST-ответы возвращаются как словари или списки
+словарей. Доступность персональных полей зависит от аккаунта и издания.
+
+```python
+with YandexBookClient() as client:
+    for episode in client.get_book_episodes("CcIvNwsk", per_page=3):
+        print(episode.position, episode.display_title)
+```
+
+## Цитаты, полки и уведомления
+
+| Метод | Результат |
+|---|---|
+| `get_book_quotes(book_uuid, page=1, per_page=20, *, user_login=None, top=None)` | Цитаты к произведению. Можно отфильтровать по логину или запросить популярные |
+| `get_quote(quote_uuid)` | `Quote` или `None`. Модель сохраняет `uuid`, `creator`, `kind` и `all_quotes_count`, если они пришли |
+| `get_user_grouped_quotes(user_id, page=1, per_page=20)` | Группы цитат, включая `quote` и `all_quotes_count` |
+| `get_bookshelf_posts(bookshelf_uuid, page=1, per_page=20)` | Посты полки со вложенным произведением |
+| `get_content_bookshelves(content_uuid, kind='book', page=1, per_page=20)` | Список `Bookshelf` для произведения |
+| `get_content_audience(content_uuid, kind='book', page=1, per_page=20)` | Список `User`: читатели или слушатели |
+| `get_user_followers(user_id, page=1, per_page=20)` | Подписчики пользователя |
+| `get_series_followers(series_uuid, page=1, per_page=20)` | Подписчики серии |
+| `get_user_counters(user_id)` | Словарь пользовательских счётчиков |
+| `get_my_notifications(page=1, per_page=20)` | Лента уведомлений текущего аккаунта. Требуется токен |
+| `get_content_emotion_ratings(content_uuid, kind='book')` | Список оценок с количеством и данными эмоции |
+
+У существующего `get_user_quotes(user_id)` появились необязательные аргументы
+`page` и `per_page`. Прежний вызов без них использует настройки сервера.
+
+## Витрины
+
+| Метод | Данные GraphQL |
+|---|---|
+| `get_root_showcases()` | Корневые витрины в `data.root_showcases` |
+| `get_showcase(showcase_uuid, cursor='', *, section_cursor='')` | Позиции витрины в `data.showcase` |
+| `get_showcase_section(section_uuid, cursor='')` | Содержимое секции и курсор в `data.section.items` |
+| `get_serial_completion_showcase(serial_uuid)` | Подборка и показатели для экрана завершения книжного сериала в `data.end_of_book` |
+
+UUID секции берётся из позиции витрины. У разных секций могут отличаться
+состав элементов и доступные фильтры.
 
 ## Миграция с 0.1.x
 
@@ -337,6 +417,13 @@ python -m build
 в вызовы HTTP-слоя и других методов клиента. Тест проверяет соответствие
 сгенерированного файла исходнику. HTTP-слой `request_async.py` поддерживается отдельно.
 Тесты моделей и клиентов используют локальный HTTP-сервер и не требуют токена Яндекса.
+
+Публичные маршруты можно проверить на живом API командой
+`python scripts/smoke_api.py`. Если задать переменную окружения
+`YANDEX_BOOK_TOKEN`, она также проверит профиль, библиотеку, пользовательские книги,
+статистику и текущие формы карточки и рецензии. Скрипт выполняет только запросы
+чтения и не печатает токен или содержимое приватных ответов. Без токена
+приватные проверки пропускаются. Скрипт запускается вручную.
 
 ## Лицензия
 

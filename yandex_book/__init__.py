@@ -28,7 +28,7 @@ except ModuleNotFoundError as exc:
 
 # Модели — для удобного импорта из корня пакета
 from yandex_book.achievement.achievement import ReadingAchievement, ReadingChallenge
-from yandex_book.book.book import Audiobook, Book, Comicbook, Label, LibraryCard, Series
+from yandex_book.book.book import Audiobook, Book, BookEpisode, Comicbook, Label, LibraryCard, Series
 from yandex_book.bookshelf.bookshelf import Bookshelf
 from yandex_book.exceptions import (
     ApiError,
@@ -70,6 +70,7 @@ __all__ = [
     # Модели — книги
     'Label',
     'Book',
+    'BookEpisode',
     'Audiobook',
     'Comicbook',
     'LibraryCard',

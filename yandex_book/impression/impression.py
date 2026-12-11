@@ -29,13 +29,17 @@ class Impression(BaseModel):
     comments_count: Optional[int] = None
 
     emotion: Optional[str] = None       # эмоция (label)
-
     book: Optional['Book'] = None
     resource: Optional['Audiobook'] = None
     user: Optional['User'] = None
     liker_users: Optional[List['User']] = field(default_factory=list)
 
     client: Optional['YandexBookClient'] = None
+    emotions: Optional[List[dict]] = field(default_factory=list)
+    creator: Optional['User'] = None
+    resource_type: Optional[str] = None
+    state: Optional[str] = None
+    changes_count: Optional[int] = None
 
     def __post_init__(self) -> None:
         self._id_attrs = (self.uuid,)
@@ -52,7 +56,11 @@ class Impression(BaseModel):
 
         cls_data['book'] = Book.de_json(data.get('book'), client)
         cls_data['resource'] = Audiobook.de_json(data.get('resource'), client)
-        cls_data['user'] = User.de_json(data.get('user'), client)
+        cls_data['creator'] = User.de_json(data.get('creator'), client)
+        cls_data['user'] = User.de_json(data.get('user'), client) or cls_data['creator']
+        if cls_data.get('emotion') is None:
+            cls_data['emotion'] = next((item['label'] for item in (data.get('emotions') or [])
+                                       if isinstance(item, dict) and isinstance(item.get('label'), str)), None)
         cls_data['liker_users'] = User.de_list(data.get('liker_users', []), client)
 
         return cls(client=client, **cls_data)

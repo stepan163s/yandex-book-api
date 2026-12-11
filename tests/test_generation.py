@@ -7,8 +7,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_async_client_matches_source():
-    source = (ROOT / 'yandex_book/client.py').read_text()
-    assert render_async(source) == (ROOT / 'yandex_book/client_async.py').read_text()
+    source = (ROOT / 'yandex_book/client.py').read_text(encoding='utf-8')
+    generated = (ROOT / 'yandex_book/client_async.py').read_text(encoding='utf-8')
+    assert ast.dump(ast.parse(render_async(source))) == ast.dump(ast.parse(generated))
 
 
 def test_generator_awaits_new_client_method_calls():

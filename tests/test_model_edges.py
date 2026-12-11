@@ -136,3 +136,44 @@ async def test_async_user_shortcuts_prefer_login(method,suffix,monkeypatch):
         user=User(uuid='old-uuid',id=123,login='current-login',client=client)
         assert await getattr(user,method)() == []
     assert calls == [f'https://api.bookmate.yandex.net/api/v5/users/current-login/{suffix}']
+
+
+def test_library_card_real_response_fields():
+    data = {
+        'uuid': 'card1', 'progress': 42, 'started_at': 10, 'accessed_at': 20,
+        'finished_at': 30, 'public': False, 'cfi': 'location', 'title': 'Книга',
+        'book': {'uuid': 'book1'},
+    }
+    card = LibraryCard.de_json(data, None)
+    assert card.progress == 42
+    assert card.reading_progress == 42
+    assert card.started_at == 10
+    assert card.accessed_at == 20
+    assert card.finished_at == 30
+    assert card.added_at is None
+    assert card.updated_at is None
+    assert card.public is False
+    assert card.book.uuid == 'book1'
+
+
+def test_impression_real_response_fields():
+    from yandex_book import Impression
+    data = {
+        'uuid': 'impression1', 'creator': {'id': 42, 'login': 'reader'},
+        'emotions': [{'label': 'liked', 'name': 'Понравилось', 'color': '#fff'}],
+        'resource_type': 'book', 'state': 'published', 'changes_count': 3,
+    }
+    impression = Impression.de_json(data, None)
+    assert impression.creator.login == 'reader'
+    assert impression.user == impression.creator
+    assert impression.emotion == 'liked'
+    assert impression.emotions[0]['name'] == 'Понравилось'
+    assert impression.resource_type == 'book'
+    assert impression.state == 'published'
+    assert impression.changes_count == 3
+
+
+def test_impression_accepts_missing_emotions():
+    from yandex_book import Impression
+    impression = Impression.de_json({'uuid': 'impression1', 'emotions': None}, None)
+    assert impression.emotion is None
