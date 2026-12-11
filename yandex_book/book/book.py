@@ -165,6 +165,13 @@ class Book(BaseModel):
         return await self.client.get_book_impressions(self.uuid)  # type: ignore[union-attr]
 
 
+@model
+class BookEpisode(Book):
+    """Эпизод книжного сериала."""
+
+    position: Optional[int] = None
+
+
 # ---------------------------------------------------------------------------
 # Audiobook
 # ---------------------------------------------------------------------------
@@ -258,12 +265,27 @@ class LibraryCard(BaseModel):
     reading_progress: Optional[float] = None
     added_at: Optional[int] = None
     updated_at: Optional[int] = None
-
     book: Optional[Book] = None
     audiobook: Optional[Audiobook] = None
     comicbook: Optional[Comicbook] = None
 
     client: Optional['YandexBookClient'] = None
+    progress: Optional[float] = None
+    accessed_at: Optional[int] = None
+    started_at: Optional[int] = None
+    finished_at: Optional[int] = None
+    cfi: Optional[str] = None
+    chapter_uuid: Optional[str] = None
+    document_uuid: Optional[str] = None
+    fragment: Optional[str] = None
+    last_read_excerpt: Optional[str] = None
+    title: Optional[str] = None
+    public: Optional[bool] = None
+    size_approx: Optional[int] = None
+    changes_count: Optional[int] = None
+    sync_counter: Optional[int] = None
+    is_uploaded: Optional[bool] = None
+    is_in_child_library: Optional[bool] = None
 
     def __post_init__(self) -> None:
         self._id_attrs = (self.uuid,)
@@ -273,6 +295,8 @@ class LibraryCard(BaseModel):
         if not cls.is_dict_model_data(data):
             return None
         cls_data = cls.cleanup_data(data, client)
+        if cls_data.get('reading_progress') is None:
+            cls_data['reading_progress'] = cls_data.get('progress')
         cls_data['book'] = Book.de_json(data.get('book'), client)
         cls_data['audiobook'] = Audiobook.de_json(data.get('audiobook'), client)
         cls_data['comicbook'] = Comicbook.de_json(data.get('comicbook'), client)

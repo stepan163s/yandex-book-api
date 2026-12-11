@@ -12,7 +12,7 @@ from yandex_book.utils import model
 if TYPE_CHECKING:
     from yandex_book.book.book import Book
     from yandex_book.client import YandexBookClient
-    from yandex_book.user.user import Image, Person
+    from yandex_book.user.user import Image, Person, User
 
 
 @model
@@ -49,6 +49,10 @@ class Quote(BaseModel):
     authors_objects: Optional[List['Person']] = field(default_factory=list)
 
     client: Optional['YandexBookClient'] = None
+    uuid: Optional[str] = None
+    kind: Optional[str] = None
+    all_quotes_count: Optional[int] = None
+    creator: Optional['User'] = None
 
     def __post_init__(self) -> None:
         self._id_attrs = (self.cfi, self.item_uuid)
@@ -61,8 +65,9 @@ class Quote(BaseModel):
         cls_data = cls.cleanup_data(data, client)
 
         from yandex_book.book.book import Book
-        from yandex_book.user.user import Image, Person
+        from yandex_book.user.user import Image, Person, User
 
+        cls_data['creator'] = User.de_json(data.get('creator'), client)
         cls_data['book'] = Book.de_json(data.get('book'), client)
         cls_data['cover'] = Image.de_json(data.get('cover'), client)
         cls_data['authors_objects'] = Person.de_list(
