@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
+import getpass
+import platform
 import re
 import secrets
-import argparse
-import platform
 import subprocess
 import sys
 import time
 import urllib.parse
+import warnings
 import webbrowser
 
 
@@ -46,8 +48,10 @@ def extract_token(value: str, expected_state: str | None = None) -> str:
     for component in (parsed.fragment, parsed.query):
         params = urllib.parse.parse_qs(component, keep_blank_values=True)
         if "error" in params:
-            message = params.get("error_description", params["error"])[0]
-            raise OAuthResponseError(f"Яндекс OAuth вернул ошибку: {message}")
+            # Even error descriptions can contain the callback or a credential.
+            if params["error"][0] == "access_denied":
+                raise OAuthResponseError("Яндекс OAuth: access_denied")
+            raise OAuthResponseError("Ошибка авторизации Яндекса.")
         token = params.get("access_token", [""])[0].strip()
         if token:
             return token
@@ -100,14 +104,24 @@ def wait_for_safari_token(timeout: int = SAFARI_WAIT_SECONDS,
     return None
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description='Получение OAuth-токена Яндекс Книг')
-    parser.add_argument('--manual', action='store_true', help='Ввести ссылку вручную')
-    parser.add_argument('--timeout', type=int, default=SAFARI_WAIT_SECONDS,
-                        help='Время ожидания Safari в секундах (по умолчанию 180)')
-    args = parser.parse_args()
-    if args.timeout <= 0:
-        parser.error('--timeout должен быть больше нуля')
+def _read_callback(prompt: str) -> str:
+    # Never fall back to visible stdin when terminal echo cannot be disabled.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except (getpass.GetPassWarning, OSError):
+            raise OAuthResponseError("Нужен терминал со скрытым вводом.") from None
+
+
+def authorize(*, manual: bool = False, timeout: int = SAFARI_WAIT_SECONDS) -> str:
+    """Вернуть токен вызывающему коду без вывода токена и записи в файл."""
+    return _authorize(manual, timeout, _read_callback)
+
+
+def _authorize(manual, timeout, read_callback) -> str:
+    if timeout <= 0:
+        raise ValueError("Таймаут должен быть положительным.")
     state = secrets.token_urlsafe(32)
     authorize_url = AUTHORIZE_URL + '&' + urllib.parse.urlencode({'state': state})
     print("Запрашиваю авторизацию Яндекса…")
@@ -122,40 +136,51 @@ def main() -> int:
     else:
         print("Страница авторизации открыта в браузере.")
 
-    try:
-        if platform.system() == "Darwin" and not args.manual:
-            print("Ожидаю завершения входа и возврата в Safari…")
-            token = wait_for_safari_token(args.timeout, state)
-        else:
-            token = None
+    if platform.system() == "Darwin" and not manual:
+        print("Ожидаю завершения входа и возврата в Safari…")
+        token = wait_for_safari_token(timeout, state)
+        if token:
+            return token
+    while True:
+        callback_url = read_callback("Скопируйте и вставьте сюда полную ссылку из браузера: ")
+        try:
+            return extract_token(callback_url, state)
+        except OAuthResponseError:
+            raise
+        except ValueError:
+            print("Ссылка не подходит. Используйте адрес возврата из текущей вкладки.")
 
-        if token is None:
-            if platform.system() == "Darwin" and not args.manual:
-                print("Не получилось автоматически получить адрес возврата Safari.")
-                print(
-                    "Если macOS спросила разрешение, разрешите Terminal "
-                    "управлять Safari в Настройки системы → Конфиденциальность "
-                    "и безопасность → Автоматизация."
-                )
-            elif platform.system() != 'Darwin':
-                print("Автоматическое чтение вкладки доступно только в Safari на macOS.")
-            while token is None:
-                callback_url = input("Скопируйте и вставьте сюда полную ссылку из браузера: ")
-                try:
-                    token = extract_token(callback_url, state)
-                except OAuthResponseError:
-                    raise
-                except ValueError as exc:
-                    print(f'Ссылка не подходит: {exc}')
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='Получение OAuth-токена Яндекс Книг')
+    parser.add_argument('--no-print', action='store_true', help='Проверить вход без вывода токена')
+    parser.add_argument('--manual', action='store_true', help='Ввести ссылку вручную')
+    parser.add_argument('--timeout', type=int, default=SAFARI_WAIT_SECONDS,
+                        help='Время ожидания Safari в секундах (по умолчанию 180)')
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error('--timeout должен быть больше нуля')
+    try:
+        if args.no_print or sys.stdin.isatty():
+            token = authorize(manual=args.manual, timeout=args.timeout)
+        else:
+            # Preserve piped input for existing CLI consumers.
+            token = _authorize(args.manual, args.timeout, input)
     except (EOFError, KeyboardInterrupt):
         print("\nАвторизация отменена.", file=sys.stderr)
         return 1
-    except (OAuthResponseError, ValueError) as exc:
-        print(f"Ошибка: {exc}", file=sys.stderr)
+    except OAuthResponseError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (ValueError, OSError):
+        print("Ошибка авторизации.", file=sys.stderr)
         return 1
 
-    print("\nАвторизация завершена успешно. Токен получен:")
-    print(token)
+    if args.no_print:
+        print("Авторизация завершена. Токен не сохранён.")
+    else:
+        print("\nАвторизация завершена успешно. Токен получен:")
+        print(token)
     return 0
 
 

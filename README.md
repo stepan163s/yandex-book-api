@@ -71,6 +71,26 @@ yandex-book-token --timeout 60
 и не сохраняет в файл. Дополнительные Python-пакеты для авторизации не нужны;
 автоматическое чтение Safari использует системную команду macOS `osascript`.
 
+Для проверки входа без вывода токена выполните `yandex-book-token --no-print`.
+В интерактивном терминале ручной ввод ссылки скрыт. Если скрыть ввод
+невозможно, авторизация в этом режиме прервётся. Без флага сохраняется
+прежний вывод токена и поддерживается ввод через конвейер.
+
+### Получение токена в программе
+
+Функция `authorize()` возвращает токен в память. Сразу передайте его клиенту.
+
+```python
+from yandex_book import YandexBookClient
+from yandex_book.auth import authorize
+
+with YandexBookClient(authorize()) as client:
+    library = client.get_my_library()
+```
+
+Для ручного ввода на macOS используйте `authorize(manual=True)`. Ссылка
+возврата содержит секрет. Не отправляйте её в чат и не сохраняйте в журналах.
+
 ### Вручную через браузер
 
 Откройте [страницу авторизации Яндекса](https://oauth.yandex.ru/authorize?response_type=token&client_id=4483e97bab6e486a9822973109a14d05)
